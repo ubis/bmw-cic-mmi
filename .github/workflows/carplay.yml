@@ -1,0 +1,65 @@
+name: CarPlay plugin
+
+on:
+  push:
+    branches: [main, milestone]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: carplay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  h264:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build the DSP compiler image
+        run: docker build -t c6x-gcc com/c64avc/gcc
+      - name: build the H.264 decoder for each DSP image
+        run: |
+          mkdir dsp
+          for image in 2356132 2363004 2362340 2362232 2026684; do
+            docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -v "$PWD/dsp:/out" -e IMAGE=$image \
+              c6x-gcc /repo/com/c64avc/gcc/build.sh
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: h264-decoder
+          path: |
+            dsp/*/blob.bin
+            dsp/*/blob.map
+          if-no-files-found: error
+
+  plugin:
+    needs: h264
+    runs-on: ubuntu-24.04
+    container: ghcr.io/ubis/qnx6-sh4-toolchain@sha256:64bb476702f5a3c26b3e022cee624b661b7855eb9254ba1f54ed4dcaa78e76e3 # 13.5.0-2
+    steps:
+      - name: install Pillow for the icons
+        run: apt-get update -q && apt-get install -yq --no-install-recommends python3-pil
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: h264-decoder
+          path: dsp
+      - name: make the OEM exit icons
+        run: python3 cpl/tools/make_oem_icon.py --out out/icons
+      - name: build the plugin
+        env:
+          QNX6_SH4: /opt/qnx6-sh4
+          DSP_PREBUILT: 1
+          DSP_BUILD: dsp
+          ICONS_DIR: out/icons
+        run: python3 cpl/tools/build.py --out "$PWD/out/cpl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: carplay-plugin
+          path: out/cpl/*.zip
+          if-no-files-found: error
